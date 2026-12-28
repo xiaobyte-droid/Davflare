@@ -21,6 +21,11 @@ export interface Entry {
   modified?: string;
 }
 
+export interface DirectLink {
+  url: string;
+  expiresAt: string;
+}
+
 export interface Listing {
   items: Entry[];
   nextCursor?: string;

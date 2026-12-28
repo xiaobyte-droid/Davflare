@@ -553,6 +553,25 @@ async function externalShare(request: Request, env: ShareEnv, token: string): Pr
     const download = url.searchParams.get("download") === "1";
     if (download || url.searchParams.get("raw") === "1") {
       if (file.isDir) return empty(400);
+      // Direct download redirects let the file bytes bypass this Worker. Any
+      // missing, expired or invalid link silently falls back to the proxy.
+      if (download && !head) {
+        let direct;
+        try {
+          direct = await source.link?.(path);
+        } catch {
+          direct = undefined;
+        }
+        if (direct)
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: direct.url,
+              "Cache-Control": "no-store",
+              "Referrer-Policy": "no-referrer",
+            },
+          });
+      }
       return await content(source, path, file, request, download);
     }
     if (head) return new Response(null, { headers: {

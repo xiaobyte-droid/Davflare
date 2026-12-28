@@ -201,6 +201,32 @@ test("caps streamed media even when a replacement is larger than advertised", as
   await expect(previewBlob(new Response("12345"), 4)).rejects.toThrow(/Too large/);
 });
 
+test("worker downloads follow a direct link when the Worker signs one", async () => {
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const old = URL.createObjectURL;
+  const create = vi.fn(() => "blob:download");
+  URL.createObjectURL = create;
+  try {
+    fetcher.mockImplementationOnce(async (url: string) => {
+      expect(url).toContain("/api/mounts/m2/link?");
+      return response({ url: "https://cdn.example.org/a.apk?sig=1", expiresAt: "2099-01-01T00:00:00.000Z" });
+    });
+    await downloadFile({ ...worker, enabled: true }, "app.apk", app, new AbortController().signal);
+    expect(click).toHaveBeenCalledOnce();
+    expect((click.mock.instances[0] as unknown as HTMLAnchorElement).getAttribute("href")).toBe(
+      "https://cdn.example.org/a.apk?sig=1",
+    );
+    expect(create).not.toHaveBeenCalled();
+    fetcher.mockResolvedValueOnce(response({ code: "LINK_UNSUPPORTED" }, 404));
+    fetcher.mockResolvedValueOnce(new Response("APK", { headers: { "Content-Type": "application/octet-stream" } }));
+    await downloadFile({ ...worker, enabled: true }, "app.apk", app, new AbortController().signal);
+    expect(create).toHaveBeenCalledOnce();
+  } finally {
+    click.mockRestore();
+    URL.createObjectURL = old;
+  }
+});
+
 test("safe request errors and browser save fallback", async () => {
   const old = URL.createObjectURL;
   const create = vi.fn(() => "blob:download");

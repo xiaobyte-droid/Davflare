@@ -28,6 +28,7 @@ Davflare 通过绑定发送 GET，查询参数包括 `profile` 和 `path`。路�
 | `/v1/stat` | JSON 对象包含单段名称 `name`、布尔值 `isDir`、字节数或 null 的 `size` 及 `contentType`。根目录也要提供显示名称。 |
 | `/v1/list` | 返回直接子项 `{ "items": [...], "nextCursor": "..." }`。每页最多 200 项、4 MiB。接受可选参数 `cursor`，末页省略 `nextCursor`。 |
 | `/v1/content` | 返回 200 和文件流。可选支持 Range 和 If-Range，部分响应返回 206 和 Content-Range，超出范围返回 416。 |
+| `/v1/link` | 可选。返回 JSON `{ "url": "...", "expiresAt": "ISO 时间" }`，`url` 必须为不含账号密码的公网 HTTPS 地址，`expiresAt` 需在未来且不超过 1 小时。插件未实现时返回 501（或其他非 200），或返回非法地址时，下载自动回退到 Worker 代理。签名地址应带 `attachment` 的 Content-Disposition，否则浏览器可能直接打开文件而不是保存。 |
 
 ## 本地联调
 

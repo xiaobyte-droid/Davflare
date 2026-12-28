@@ -91,6 +91,28 @@ export async function previewBlob(response: Response, limit: number) {
   return new Response(limited, { headers: response.headers }).blob();
 }
 
+// Ask the Worker for a short-lived signed URL. Missing support or any error
+// returns undefined so callers keep using the proxied stream.
+export async function directLink(
+  mount: Mount,
+  path: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  if (mount.kind !== "worker") return undefined;
+  try {
+    const response = await authFetch("/api/mounts/" + resource(mount, "link", path), { signal });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return undefined;
+    }
+    const data = (await response.json()) as { url?: unknown };
+    return typeof data.url === "string" && data.url ? data.url : undefined;
+  } catch (error) {
+    if ((error as Error).name === "AbortError") throw error;
+    return undefined;
+  }
+}
+
 // Stream large downloads to disk on browsers that support a save picker.
 type SaveWindow = Window & {
   showSaveFilePicker?: (options: {
@@ -98,6 +120,18 @@ type SaveWindow = Window & {
   }) => Promise<{ createWritable: () => Promise<WritableStream<Uint8Array>> }>;
 };
 export async function downloadFile(mount: Mount, path: string, file: Entry, signal: AbortSignal) {
+  const direct = await directLink(mount, path, signal);
+  if (direct) {
+    // Navigate to the signed URL so bytes come straight from storage. The app
+    // must be able to keep its page, so plugins should sign it as an attachment.
+    const link = document.createElement("a");
+    link.href = direct;
+    link.rel = "noopener noreferrer";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    return;
+  }
   const handle = await (window as SaveWindow).showSaveFilePicker?.({ suggestedName: file.name });
   const response = await mountRequest(resource(mount, "content", path, { mode: "download" }), { signal });
   if (handle && response.body) {

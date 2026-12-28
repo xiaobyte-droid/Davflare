@@ -28,6 +28,7 @@ Davflare sends GET requests over the binding. Query parameters are `profile` and
 | `/v1/stat` | JSON entry with a single-segment `name`, boolean `isDir`, byte `size` or null, and `contentType`. Give the root a display name. |
 | `/v1/list` | JSON `{ "items": [...], "nextCursor": "..." }` of direct children. Up to 200 entries and 4 MiB per page. Accept optional `cursor` and omit `nextCursor` at the end. |
 | `/v1/content` | Stream bytes with 200. For optional Range and If-Range support send 206 with Content-Range, or 416 for unsatisfiable ranges. |
+| `/v1/link` | Optional. Return JSON `{ "url": "...", "expiresAt": "ISO time" }` where `url` is a public HTTPS address without credentials and `expiresAt` is in the future and within 1 hour. Return 501 (or any non-200), or an invalid address, and downloads fall back to the Worker proxy. Sign the URL with an `attachment` Content-Disposition so browsers save the file instead of replacing the page. |
 
 ## Local integration test
 

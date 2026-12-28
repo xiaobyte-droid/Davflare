@@ -73,6 +73,13 @@ export async function handleMounts(env: MountEnv, request: Request) {
   const source = await provider(env, mount, origin);
   if (action === "list") return json(await source.list(path, query.get("cursor") || ""));
   if (action === "stat") return json(await source.stat(path));
+  if (action === "link" && path) {
+    const entry = await source.stat(path);
+    if (entry.isDir) throw new MountError(400, "NOT_FILE");
+    const direct = await source.link?.(path);
+    if (!direct) throw new MountError(404, "LINK_UNSUPPORTED");
+    return json(direct);
+  }
   if (action === "content" && path)
     return content(source, path, await source.stat(path), request, query.get("mode") === "download");
   throw new MountError(404, "NOT_FOUND");

@@ -41,7 +41,7 @@ If your operator has installed an adapter, choose **Cloudflare Worker**. Select 
 
 ## Open a shared link
 
-Guests can open the link without signing in to either service. If prompted, enter the code from the sender and click **Extract**. Browse folders and select a file to see its details and a preview where supported. Click **Download** to save that file. External folders do not offer ZIP downloads.
+Guests can open the link without signing in to either service. If prompted, enter the code from the sender and click **Extract**. Browse folders and select a file to see its details and a preview where supported. Click **Download** to save that file. External folders do not offer ZIP downloads. When the plugin provides a short-lived signed link, downloads redirect straight to storage; otherwise, or when the link is rejected or expired, Davflare proxies the download.
 
 ## Pause or stop sharing
 

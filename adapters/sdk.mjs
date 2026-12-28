@@ -47,6 +47,11 @@ export function mount(providers) {
         }
         if (url.pathname === "/v1/stat")
           return Response.json(entry(segments.length ? await provider.stat(segments) : dir(profile)));
+        if (url.pathname === "/v1/link") {
+          if (!segments.length || typeof provider.link !== "function")
+            return new Response(null, { status: 501 });
+          return Response.json(await provider.link(segments));
+        }
         if (url.pathname === "/v1/content" && segments.length) {
           const range = request.headers.get("Range");
           return await provider.read(segments, range ? { Range: range } : {});

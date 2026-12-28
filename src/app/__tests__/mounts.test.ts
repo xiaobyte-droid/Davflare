@@ -341,6 +341,78 @@ describe("external read and sharing", () => {
       provider({ ...env, MOUNT_WORKER_TEST: undefined } as MountEnv, mount, origin),
     ).rejects.toThrow("BINDING_MISSING");
   });
+  it("redirects downloads through validated plugin links and falls back to the proxy", async () => {
+    const file = { name: "app.apk", isDir: false, size: 4, contentType: "application/octet-stream" };
+    const dir = { name: "docs", isDir: true, size: null, contentType: "application/x-directory" };
+    const future = () => new Date(Date.now() + 60_000).toISOString();
+    let linkResponse = () =>
+      Response.json({ url: "https://cdn.example.org/app.apk?sig=1", expiresAt: future() });
+    const worker = vi.fn(async (req: Request) => {
+      const url = new URL(req.url);
+      expect(url.searchParams.get("profile")).toBe("demo");
+      expect(url.searchParams.get("path")).toMatch(/^music\//);
+      if (url.pathname === "/v1/link") return linkResponse();
+      if (url.pathname === "/v1/stat")
+        return Response.json(url.searchParams.get("path") === "music/docs" ? dir : file);
+      return new Response("test", { headers: { "Content-Type": "text/plain" } });
+    });
+    Object.assign(env, { MOUNT_WORKER_TEST: { fetch: worker } });
+    const saved = await setup({
+      ...draft,
+      kind: "worker",
+      binding: "MOUNT_WORKER_TEST",
+      profile: "demo",
+    });
+    const [mount] = saved.mounts;
+    const link = await api(mount.id + "/link?path=app.apk&targetRevision=1");
+    expect(link.status).toBe(200);
+    expect(await link.json()).toMatchObject({
+      url: "https://cdn.example.org/app.apk?sig=1",
+      expiresAt: expect.any(String),
+    });
+    expect((await api(mount.id + "/link?path=docs&targetRevision=1")).status).toBe(400);
+    expect((await api(mount.id + "/link?path=app.apk&targetRevision=9")).status).toBe(404);
+    expect((await api(mount.id + "/link?targetRevision=1")).status).toBe(404);
+
+    const shareRes = await api(mount.id + "/shares", {
+      path: "app.apk",
+      isDir: false,
+      targetRevision: 1,
+      expiresInHours: 1,
+    });
+    const { token } = (await shareRes.json()) as ExternalLink;
+    const redirect = await guest(token, "?download=1");
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.get("location")).toBe("https://cdn.example.org/app.apk?sig=1");
+    expect(redirect.headers.get("cache-control")).toBe("no-store");
+    expect(redirect.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(await (await guest(token, "?raw=1")).text()).toBe("test");
+
+    for (const bad of [
+      () => Response.json({ url: "http://cdn.example.org/a", expiresAt: future() }),
+      () => Response.json({ url: "https://user:pass@cdn.example.org/a", expiresAt: future() }),
+      () => Response.json({ url: "https://nas.local/a", expiresAt: future() }),
+      () => Response.json({ url: "https://127.0.0.1/a", expiresAt: future() }),
+      () =>
+        Response.json({
+          url: "https://cdn.example.org/a",
+          expiresAt: new Date(Date.now() - 1000).toISOString(),
+        }),
+      () =>
+        Response.json({
+          url: "https://cdn.example.org/a",
+          expiresAt: new Date(Date.now() + 7_200_000).toISOString(),
+        }),
+      () => new Response("not json"),
+      () => new Response(null, { status: 501 }),
+    ]) {
+      linkResponse = bad;
+      expect((await api(mount.id + "/link?path=app.apk&targetRevision=1")).status).toBe(404);
+      const fallback = await guest(token, "?download=1");
+      expect(fallback.status).toBe(200);
+      expect(await fallback.text()).toBe("test");
+    }
+  });
   it("rejects invalid grants, unsupported operations and stale mount revisions", async () => {
     const {
       mounts: [mount],

@@ -64,6 +64,14 @@ export function field(value: unknown, max = 120): string {
   return value.trim();
 }
 
+// Signed links and WebDAV endpoints must both be public HTTPS hostnames.
+export function publicHost(host: string) {
+  return (
+    /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host) &&
+    !/\.(localhost|local|internal|lan|home|invalid|test)$/i.test(host)
+  );
+}
+
 // Only absolute public HTTPS hostnames. Never follow redirects with credentials.
 export function endpoint(value: unknown, origin: string) {
   let url: URL;
@@ -72,7 +80,6 @@ export function endpoint(value: unknown, origin: string) {
   } catch {
     throw new MountError(400, "INVALID_ENDPOINT");
   }
-  const host = url.hostname;
   if (
     url.protocol !== "https:" ||
     url.origin === origin ||
@@ -80,8 +87,7 @@ export function endpoint(value: unknown, origin: string) {
     url.password ||
     url.search ||
     url.hash ||
-    !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host) ||
-    /\.(localhost|local|internal|lan|home|invalid|test)$/i.test(host)
+    !publicHost(url.hostname)
   )
     throw new MountError(400, "INVALID_ENDPOINT");
   return url.href.replace(/\/+$/, "");

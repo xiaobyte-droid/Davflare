@@ -29,6 +29,9 @@ export default {
     }
 
     if (url.pathname === "/v1/capabilities") return Response.json({ version: 1, range: false });
+    // Optional: return { url, expiresAt } with a short-lived signed URL to let
+    // downloads bypass the drive Worker. 501 means "not supported" → proxy.
+    if (url.pathname === "/v1/link") return new Response(null, { status: 501 });
     const item = stat(path);
     if (!item) return new Response(null, { status: 404 });
     if (url.pathname === "/v1/stat") return Response.json(item);

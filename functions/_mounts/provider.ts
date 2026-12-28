@@ -1,12 +1,14 @@
 import { DOMParser } from "@xmldom/xmldom";
-import type { Entry, Listing } from "../../shared/mounts";
+import type { DirectLink, Entry, Listing } from "../../shared/mounts";
 import { utf8ToBase64 } from "../api/_apikey";
 import { contentDisposition } from "../api/_disposition";
 import { isInlineSafeMedia } from "../_contentType";
-import { bindings, cleanPath, credentials, endpoint, MountError, MountEnv, Stored } from "./store";
+import { bindings, cleanPath, credentials, endpoint, MountError, MountEnv, publicHost, Stored } from "./store";
 
 const PAGE = 200;
 const MAX_LIST_BYTES = 4 * 1024 * 1024;
+const MAX_LINK_BYTES = 4096;
+const MAX_LINK_TTL_MS = 60 * 60 * 1000;
 const types: Record<string, string> = {
   mp3: "audio/mpeg",
   ogg: "audio/ogg",
@@ -133,10 +135,37 @@ function validateEntry(item: Entry): Entry {
   };
 }
 
+// A plugin may sign a short-lived public URL so downloads bypass this Worker.
+// Anything unexpected is ignored and the caller falls back to the proxied stream.
+export function validateLink(input: unknown, now = Date.now()): DirectLink | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const { url: raw, expiresAt } = input as { url?: unknown; expiresAt?: unknown };
+  if (typeof raw !== "string" || raw.length > MAX_LINK_BYTES || typeof expiresAt !== "string")
+    return undefined;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    !publicHost(url.hostname)
+  )
+    return undefined;
+  const expires = Date.parse(expiresAt);
+  if (!Number.isFinite(expires) || expires <= now || expires > now + MAX_LINK_TTL_MS) return undefined;
+  return { url: url.href, expiresAt: new Date(expires).toISOString() };
+}
+
 export interface Provider {
   stat(path: string): Promise<Entry>;
   list(path: string, cursor?: string): Promise<Listing>;
   read(path: string, headers: Headers): Promise<Response>;
+  link?(path: string): Promise<DirectLink | undefined>;
 }
 
 export async function provider(env: MountEnv, mount: Stored, origin: string): Promise<Provider> {
@@ -144,8 +173,8 @@ export async function provider(env: MountEnv, mount: Stored, origin: string): Pr
   if (mount.kind === "worker") {
     if (!bindings(env).includes(mount.binding)) throw new MountError(503, "BINDING_MISSING");
     const worker = (env as unknown as Record<string, Fetcher>)[mount.binding];
-    const call = async (
-      op: "list" | "stat" | "content",
+    const send = (
+      op: "list" | "stat" | "content" | "link",
       path: string,
       cursor = "",
       headers = new Headers(),
@@ -154,7 +183,15 @@ export async function provider(env: MountEnv, mount: Stored, origin: string): Pr
       url.searchParams.set("path", full(path));
       url.searchParams.set("profile", mount.profile);
       if (cursor) url.searchParams.set("cursor", cursor);
-      const res = await worker.fetch(new Request(url, { headers, redirect: "manual" }));
+      return worker.fetch(new Request(url, { headers, redirect: "manual" }));
+    };
+    const call = async (
+      op: "list" | "stat" | "content",
+      path: string,
+      cursor = "",
+      headers = new Headers(),
+    ) => {
+      const res = await send(op, path, cursor, headers);
       if (!res.ok && res.status !== 416) upstreamError(res.status);
       return res;
     };
@@ -172,6 +209,23 @@ export async function provider(env: MountEnv, mount: Stored, origin: string): Pr
         return { items: page.items.map(validateEntry), nextCursor: page.nextCursor || undefined };
       },
       read: (path, headers) => call("content", path, "", headers),
+      link: async (path) => {
+        let res: Response;
+        try {
+          res = await send("link", path);
+        } catch {
+          return undefined;
+        }
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => {});
+          return undefined;
+        }
+        try {
+          return validateLink(JSON.parse(await boundedText(res, MAX_LINK_BYTES)));
+        } catch {
+          return undefined;
+        }
+      },
     };
   }
 
