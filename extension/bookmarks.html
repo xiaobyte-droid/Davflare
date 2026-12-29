@@ -4,7 +4,6 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Davflare Bookmarks</title>
-    <script src="startRoute.js"></script>
     <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="bookmarks.css" />
     <script src="theme.js"></script>
@@ -145,6 +144,7 @@
             <button id="batchCancel" class="ghost" type="button" title="Clear selection">✕</button>
           </div>
 
+          <div id="replicaStatus" class="banner hidden" role="status"></div>
           <div id="banner" class="banner hidden"></div>
           <section id="cards" class="cards"></section>
           <section id="rows" class="rows hidden"></section>
@@ -218,10 +218,7 @@
             <div class="spacer"></div>
           </header>
           <div id="bannerSettings" class="banner hidden"></div>
-          <section id="startChoice" class="settingsCard appearanceCard" hidden>
-            <label for="startMode" id="startLabel">New tab</label>
-            <select id="startMode"><option value="light">Quick access</option><option value="full">Full library</option></select>
-          </section>
+          <section id="languageCard" class="settingsCard appearanceCard"><label id="languageLabel" for="libraryLanguage">Language</label><select id="libraryLanguage"></select></section>
           <section class="settingsCard appearanceCard"><label id="appearanceLabel" for="themePreference">Appearance</label><select id="themePreference"></select></section>
           <section class="settingsCard">
             <form id="settingsForm" novalidate>
@@ -669,12 +666,14 @@
       <button id="undoBtn" class="ghost" type="button"></button>
     </div>
 
+    <script src="i18n.js"></script>
     <script src="credentials.js"></script>
     <script src="localLibrary.js"></script>
     <script src="url.js"></script>
     <script src="bookmarks.js"></script>
     <script src="libraryTools.js"></script>
     <script src="dav.js"></script>
+    <script src="replica.js"></script>
     <script src="pinyinDict.js"></script>
     <script src="pinyin.js"></script>
     <script src="bookmarksView.js"></script>
@@ -710,8 +709,5 @@
     <script src="collectionClient.js"></script>
     <script src="library/collections.js"></script>
     <script src="bookmarksApp.js"></script>
-    <!-- 网盘视图是 Web 端 React App 的构建产物(npm run build:extension 生成),
-         文件缺失时 bookmarksApp 会显示构建提示并保留「新标签页打开」兜底。 -->
-    <script type="module" src="drive/drive.js"></script>
   </body>
 </html>

@@ -1,11 +1,52 @@
 // Use scripts/test-runtime.sh with an isolated 127.0.0.1 bucket, after package:store.
 // Only the disposable profile's copy has loopback access pre-granted.
-const { chromium } = require(process.env.PW || "playwright");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { withLoopbackGrant } = require("./browser-extension.cjs");
+const { mkdtempSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
+
+async function checkNewTabs(context, plugin) {
+  await plugin.evaluate(async () => {
+    localStorage.setItem("davflare.newTabLayout", "light");
+    if (!state.replica?.dirty) throw Error("expected a locally committed bookmark");
+  });
+  const tabs = await Promise.all([context.newPage(), context.newPage()]);
+  const reads = [];
+  const isLibraryRead = req => req.method() === "GET" &&
+    new URL(req.url()).pathname.endsWith("/bookmarks.html") &&
+    req.url().startsWith(process.env.BASE + "/webdav/");
+  try {
+    await Promise.all(tabs.map(async tab => {
+      tab.on("request", req => { if (isLibraryRead(req)) reads.push(req.url()); });
+      await tab.goto("chrome://newtab/");
+      await tab.locator("#cards h3").waitFor();
+      await tab.waitForFunction(() => !inflightSync && !state.unavailable);
+      assert.equal(await tab.locator("#cards h3").innerText(), "云盘使用指南");
+    }));
+    assert.equal(reads.length, 0, "concurrent tabs must use the same local replica");
+    for (const tab of tabs) assert(await tab.evaluate(() => state.replica.dirty));
+    const tab = tabs[0];
+    await tab.bringToFront();
+    await tab.fill("#search", "使用指南");
+    await tab.press("#search", "ArrowDown");
+    assert.equal(await tab.evaluate(() => document.activeElement.href), "https://example.org/docs");
+    await tab.click("#libRefresh");
+    await Promise.all(tabs.map(view => view.waitForFunction(() =>
+      !inflightSync && !state.unavailable && state.replica && !state.replica.dirty && !state.replica.error)));
+    assert.equal(reads.length, 0, "explicit refresh must use the background worker");
+    assert.equal(await plugin.evaluate(async () => {
+      const client = DavflareDav.createDavClient(await readLibraryConfig());
+      const remote = await client.getBookmarks();
+      return remote.ok && Bookmarks.parseRemoteLibrary(remote).bookmarks[0]?.title;
+    }), "云盘使用指南");
+    console.log("PASS legacy preference, concurrent new tabs, keyboard search and explicit refresh");
+  } finally {
+    await Promise.all(tabs.map(tab => tab.close()));
+    await plugin.bringToFront();
+  }
+}
 
 async function run() {
   const { BASE, WEBDAV_USER: username, WEBDAV_PASS: password } = process.env;
@@ -23,27 +64,11 @@ async function run() {
       "-d",
       ext,
     ]);
-    const file = join(ext, "manifest.json");
-    const manifest = require(file);
-    manifest.host_permissions = ["http://127.0.0.1/*"];
-    writeFileSync(file, JSON.stringify(manifest));
-    context = await chromium.launchPersistentContext(join(tmp, "profile"), {
-      executablePath: process.env.CHROMIUM,
-      headless: true,
-      locale: "zh-CN",
-      viewport: { width: 1440, height: 900 },
-      args: [
-        "--disable-extensions-except=" + ext,
-        "--load-extension=" + ext,
-        "--lang=zh-CN",
-      ],
-    });
+    const launched = await withLoopbackGrant(ext, join(tmp, "profile"), "zh-CN");
+    context = launched.context;
+    const worker = launched.worker;
     const errors = [];
     context.on("weberror", (error) => errors.push(error.error().message));
-    context.setDefaultTimeout(8000);
-    const worker =
-      context.serviceWorkers()[0] ||
-      (await context.waitForEvent("serviceworker"));
     const plugin = await context.newPage();
     await plugin.goto(
       new URL("bookmarks.html?view=settings", worker.url()).href,
@@ -100,6 +125,7 @@ async function run() {
       { polling: 300 },
     );
     if(!compat){
+      await checkNewTabs(context, plugin);
       await plugin.locator("#cards .card").first().hover();
       await plugin.locator("#cards .pick").first().click();
       await plugin.click("#batchCollection");
@@ -107,9 +133,28 @@ async function run() {
       await plugin.click("#collectionConfirm");
       await plugin.locator("#collectionDialog").waitFor({state:"hidden"});
     }
-    if(compat==="old-server"){
-      await plugin.locator("#collectionRefresh").filter({hasText:"集合需要升级"}).waitFor();
-      assert(await plugin.locator("#batchCollection").isHidden());
+    if (compat === "old-server") {
+      const synced = await plugin.evaluate(() => DavflareReplica.requestSync(state.scope, true));
+      assert.equal(synced.ok, true, JSON.stringify(synced));
+      // Previous releases may already support collections. Check the server
+      // independently, then demand the matching UI. Never treat a 5xx as legacy.
+      const res = await fetch(BASE + "/api/collections", {
+        headers: { Authorization: "Basic " + Buffer.from(username + ":" + password).toString("base64"), "X-Davflare-UI": "1" },
+        redirect: "error",
+      });
+      const legacy = [404, 405].includes(res.status) ||
+        (res.ok && res.headers.get("content-type")?.includes("text/html"));
+      if (legacy) {
+        await plugin.locator("#collectionRefresh").filter({ hasText: "集合需要升级" }).waitFor();
+        assert(await plugin.locator("#batchCollection").evaluate(el => el.hidden));
+      } else {
+        assert.equal(res.status, 200);
+        assert(Array.isArray((await res.json()).collections));
+        await plugin.click("#collectionRefresh");
+        await plugin.locator("#collectionFilter").waitFor();
+        assert.equal(await plugin.locator("#batchCollection").evaluate(el => el.hidden), false);
+      }
+      console.log("PASS older server collection support:", legacy ? "upgrade message" : "available");
     }
     const page = await context.newPage();
     await page.addInitScript(
@@ -280,10 +325,15 @@ async function run() {
     const popup=await context.newPage();
     await popup.setViewportSize({width:380,height:590});
     let failure=true;
-    let puts=0;
+    const remotePair = () => worker.evaluate(async () => {
+      const client = DavflareDav.createDavClient(await readLibraryConfig());
+      const remote = await client.getBookmarks();
+      if (!remote.ok || !remote.pair?.revision || !remote.pair.metadata) throw Error("Incomplete remote pair");
+      const saved = Bookmarks.parseRemoteLibrary(remote).bookmarks.filter(b => b.url === "https://example.org/kyoto");
+      return { pair: remote.pair, count: saved.length };
+    });
     await popup.route(BASE+"/**",async route=>{
       const req=route.request();
-      if(req.method()==="PUT") puts++;
       if(failure && req.url()===BASE+"/api/collections" && req.method()==="PATCH"){
         failure=false;
         return route.abort();
@@ -301,13 +351,13 @@ async function run() {
       await popup.click("#saveBtn");
     }
     await popup.waitForSelector("#retryCollection:visible").catch(async err=>{
-      console.log("popup state",failure,puts,await popup.locator("#saveStatus").innerText(),errors);throw err;
+      console.log("popup state",failure,await popup.locator("#saveStatus").innerText(),errors);throw err;
     });
-    const firstWrites=puts;
-    assert(firstWrites>=2);
+    const firstWrite = await remotePair();
+    assert.equal(firstWrite.count, 1);
     await popup.click("#retryCollection");
     await popup.waitForSelector("#retryCollection",{state:"hidden"});
-    assert.equal(puts,firstWrites);
+    assert.deepEqual(await remotePair(), firstWrite, "retry must not rewrite the bookmark pair");
     await popup.close();
     const count=()=>worker.evaluate(async()=> (await DavflareCollections.list(await readLibraryConfig()))[0].count);
     assert.equal(await count(),2);

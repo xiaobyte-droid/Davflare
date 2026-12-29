@@ -2,7 +2,7 @@
 // 从 transfer.ts 拆出（processTransferTask 依赖全部这些环节）。
 import pLimit from "p-limit";
 
-import { authFetch, basicAuthHeader } from "./auth";
+import { authFetch, basicAuthHeader, getApiBase } from "./auth";
 import { TransferTask, UploadPart } from "./types";
 import { encodeKey } from "./utils";
 import { translate } from "./strings";
@@ -233,8 +233,11 @@ export async function selectDirectoryFiles(): Promise<File[]> {
 }
 
 function xhrFetch(
-  url: RequestInfo | URL,
-  requestInit: RequestInit & {
+  path: string,
+  requestInit: {
+    method: "PUT";
+    body: Blob;
+    headers: HeadersInit;
     signal?: AbortSignal;
     onUploadProgress?: (progressEvent: ProgressEvent) => void;
   }
@@ -242,10 +245,8 @@ function xhrFetch(
   return new Promise<Response>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.upload.onprogress = requestInit.onUploadProgress ?? null;
-    xhr.open(
-      requestInit.method ?? "GET",
-      url instanceof Request ? url.url : url
-    );
+    // 扩展页的相对路径指向 chrome-extension://，直传和分片都要使用网盘实例地址。
+    xhr.open(requestInit.method, getApiBase() + path);
     const headers = new Headers(requestInit.headers);
     headers.set("X-Davflare-UI", "1");
     const authorization = basicAuthHeader();
@@ -303,12 +304,7 @@ function xhrFetch(
       requestInit.signal?.removeEventListener("abort", abort);
       reject(new DOMException("Aborted", "AbortError"));
     };
-    if (
-      requestInit.body instanceof Blob ||
-      typeof requestInit.body === "string"
-    ) {
-      xhr.send(requestInit.body);
-    }
+    xhr.send(requestInit.body);
   });
 }
 

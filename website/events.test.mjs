@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import worker, { DailyCounts } from "./worker.mjs";
+import { ids, locales, sitePath } from "../shared/i18n/resolve.mjs";
 test("only fixed public events reach the daily totals", async () => {
   const db = new DatabaseSync(":memory:");
   const counter = new DailyCounts({
@@ -42,6 +43,8 @@ test("only fixed public events reach the daily totals", async () => {
   for (let i = 0; i < 2; i++) assert.equal((await post(data)).status, 204);
   for (const extra of [
     { page: "admin" },
+    { page: "guide:webdav-errors?private=1", event: "page_view" },
+    { page: "guide:unknown", event: "page_view" },
     { url: "example" },
     { event: "query" },
     { language: "unknown" },
@@ -63,6 +66,12 @@ test("only fixed public events reach the daily totals", async () => {
   ).json();
   assert.equal(rows.length, 1);
   assert.equal(rows[0].hits, 2);
+  for (const language of ids) {
+    assert.equal((await post({ ...data, language })).status, 204, language);
+  }
+  const all = await (await counter.fetch(new Request(host))).json();
+  assert.equal(all.length, ids.length);
+  assert.equal(all.reduce((count, row) => count + row.hits, 0), ids.length + 2);
   assert.deepEqual(Object.keys(rows[0]).sort(), [
     "day",
     "event",
@@ -74,6 +83,14 @@ test("only fixed public events reach the daily totals", async () => {
     await (await worker.fetch(new Request(host + "/zh/"), env)).text(),
     "static",
   );
+  for (const page of ["guide", "guide:webdav-errors", "guide:webdav-server"]) {
+    assert.equal((await post({ ...data, event: "page_view", page })).status, 204);
+  }
+  const daily = await (await counter.fetch(new Request(host))).json();
+  const [period] = report(daily, {}, new Date(Date.now() + 86400000).toISOString().slice(0, 10));
+  assert.equal(period.pageViews, 3);
+  assert.deepEqual(Object.keys(period.guides).sort(), ["guide:webdav-errors", "guide:webdav-server"]);
+  assert.equal(period.guides["guide:webdav-server"].views, 1);
   db.close();
 });
 
@@ -135,6 +152,40 @@ test("browser sends only enumerated counts and never includes user content", asy
 });
 
 import { report } from "./report.mjs";
+test("locale subtotals reconcile with all event totals and distinguish missing periods", () => {
+  const rows = ids.flatMap((language, i) => ["page_view", "demo_start", "demo_complete",
+    "github_click", "sponsor_click", "deploy_click"].map(event => ({
+    day: "2026-05-18", event, language, hits: i + 1,
+  })));
+  const [recent,, previous] = report(rows, {}, "2026-05-29");
+  for (const metric of Object.keys(recent.languages.en)) {
+    assert.equal(recent[metric], ids.reduce((n, id) => n + recent.languages[id][metric], 0));
+    assert.equal(recent[metric], 28);
+  }
+  assert.equal(previous.languages.ru, null);
+});
+
+test("deployment clicks send only three enum values in every language, even when offline", () => {
+  const script = readFileSync(new URL("./events.js", import.meta.url), "utf8");
+  for (const id of ids) {
+    const { window } = new JSDOM(
+      `<html lang="${locales[id].tag}"><body data-page="home" data-locale="${id}">
+       <a href="${sitePath(id, "deploy/")}">Deploy</a></body></html>`,
+      { url: "https://davflare.com/" + id + "/?private=1", runScripts: "outside-only" },
+    );
+    const calls = [];
+    window.fetch = (_, init) => { calls.push(JSON.parse(init.body)); throw Error("offline"); };
+    window.eval(script);
+    const a = window.document.querySelector("a");
+    window.document.addEventListener("click", event => {
+      assert.equal(event.defaultPrevented, false);
+      event.preventDefault();
+    });
+    a.click();
+    assert.deepEqual(calls, ["page_view", "deploy_click"].map(event => ({ page: "home", event, language: id })));
+    window.close();
+  }
+});
 test("review periods exclude the partial day, preserve unknown baselines and allow negative star growth", () => {
   const [recent, current, previous] = report(
     [

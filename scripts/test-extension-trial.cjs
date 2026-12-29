@@ -1,6 +1,6 @@
-// Run after extracting npm run package:store. Pass the unpacked directory as argv[2].
+// Run after extracting a candidate package. Pass the unpacked directory as argv[2].
 // PW and CHROMIUM can point to a separate Playwright install and Chrome for Testing.
-const { chromium } = require(process.env.PW || "playwright");
+const { launchExtension } = require("./browser-extension.cjs");
 const { resolve, join } = require("node:path");
 const { mkdtempSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
@@ -11,7 +11,14 @@ const codec = require(join(ext, "bookmarks.js"));
 const seed = codec.normalizeModel({ bookmarks: [{ title: "Server title", url: "https://example.org/" }] });
 const files = { "bookmarks.html": codec.serializeHtml(seed), "bookmarks.json": codec.modelToJsonText(seed) };
 let writes = 0;
+let disconnected = false;
+let droppedRequests = 0;
 const server = http.createServer(async (req, res) => {
+  // Fail the actual loopback request, including requests made by the MV3 worker.
+  if (disconnected) {
+    droppedRequests++;
+    return req.socket.destroy();
+  }
   const key = req.url.split("/").pop();
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS, PROPFIND, MKCOL");
@@ -35,13 +42,10 @@ async function main() {
   const errors = [];
   let ctx, page, sw, base;
   async function launch() {
-    ctx = await chromium.launchPersistentContext(profile, {
-      executablePath: process.env.CHROMIUM, headless: true, locale: "zh-CN",
-      args: ["--disable-extensions-except=" + ext, "--load-extension=" + ext, "--lang=zh-CN"],
-    });
-    ctx.setDefaultTimeout(6000);
+    const launched = await launchExtension(ext, profile, "zh-CN");
+    ctx = launched.context;
+    sw = launched.worker;
     ctx.on("weberror", e => errors.push(e.error().message));
-    sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent("serviceworker");
     base = sw.url().replace(/background.js$/, "");
     page = await ctx.newPage();
     await page.goto(base + "bookmarks.html?view=settings");
@@ -63,6 +67,19 @@ async function main() {
     assert.deepEqual(await page.locator("#storageMode option").evaluateAll(list => list.map(x => x.value)),
       ["davflare", "webdav", "local"]);
     assert.equal(await page.inputValue("#storageMode"), "davflare");
+    await page.locator("#shortcutList dd").first().waitFor({state:"attached"});
+    const shortcutTarget = await page.evaluate(() => {
+      let target;
+      const create = chrome.tabs.create;
+      try {
+        chrome.tabs.create = ({ url }) => { target = url; };
+        document.querySelector("#shortcutsOpen").click();
+      } finally {
+        chrome.tabs.create = create;
+      }
+      return target;
+    });
+    assert.equal(shortcutTarget, "chrome://extensions/shortcuts");
     await ctx.setOffline(true);
     await trial();
     await page.click("#createBtn");
@@ -76,17 +93,46 @@ async function main() {
     assert.deepEqual(await sw.evaluate(async () => (await chrome.permissions.getAll()).origins), []);
     assert(!JSON.stringify(await sw.evaluate(() => chrome.storage.sync.get(null))).includes("private note"));
     // Exercise the actual clip popup with an ephemeral worker draft.
-    const clip = await sw.evaluate(async () => {
-      const id = crypto.randomUUID();
-      const draft = Clips.draft({selectionText: "draft"}, {title: "Popup", url: "https://example.org/clip"});
-      await chrome.storage.session.set({ ["clip." + id]: draft });
-      return id;
-    });
-    const popup = await ctx.newPage();
-    await popup.goto(base + "popup.html?clip=" + clip);
+    const clipUrl = "https://example.org/clip?item=1&lang=zh#section";
+    const openClip = async () => {
+      const clip = await sw.evaluate(async url => {
+        const id = crypto.randomUUID();
+        const draft = Clips.draft({selectionText: "draft"}, {title: "Popup", url});
+        await chrome.storage.session.set({ ["clip." + id]: draft });
+        return id;
+      }, clipUrl);
+      const popup = await ctx.newPage();
+      await popup.goto(base + "popup.html?clip=" + clip);
+      await popup.waitForSelector("#saveBtn:enabled");
+      return popup;
+    };
+    const popup = await openClip();
+    await popup.fill("#saveFolder", "Test");
+    await popup.fill("#saveNote", "Keep this note");
     await popup.click("#saveBtn");
     await page.getByText("Popup", {exact: true}).first().waitFor();
     await popup.close();
+    const edit = await openClip();
+    edit.once("dialog", dialog => dialog.accept());
+    await edit.click("#removeSave");
+    await page.getByText("Popup", {exact: true}).first().waitFor({ state: "hidden" });
+    await edit.close();
+    const restore = await openClip();
+    assert(await restore.isHidden("#viewBtn"));
+    assert.equal(await restore.inputValue("#saveFolder"), "Test");
+    assert.match(await restore.inputValue("#saveNote"), /Keep this note/);
+    assert.match(await restore.inputValue("#saveTags"), /文字剪藏/);
+    await restore.click("#saveBtn");
+    await restore.waitForSelector("#saveStatus.ok");
+    assert.match(await restore.innerText("#saveStatus"), /恢复/);
+    await page.getByText("Popup", {exact: true}).first().waitFor();
+    await Promise.all([page.waitForURL(url => url.searchParams.get("q") === clipUrl), restore.click("#viewBtn")]);
+    assert.equal(await page.inputValue("#search"), clipUrl);
+    await page.locator("#cards h3").filter({hasText:"Popup"}).waitFor();
+    assert.equal(await page.locator("#cards h3").count(), 1);
+    await page.fill("#search", "");
+    await page.getByText("Trial title", {exact: true}).first().waitFor();
+    console.log("PASS popup trash, metadata recovery and encoded deep link");
     // Substitute a synthetic Chrome bookmark tree and its native permission prompt.
     await page.evaluate(async () => {
       chrome.permissions.request = async () => true;
@@ -117,9 +163,9 @@ async function main() {
     await ctx.close();
     await launch();
     assert.equal(await page.inputValue("#storageMode"), "local");
-    await page.goto(base + "start.html");
-    await page.fill("#query", "sample");
-    await page.locator("#links a").first().waitFor();
+    await page.goto(base + "bookmarks.html?view=bookmarks");
+    await page.fill("#search", "sample");
+    await page.locator(".cardMain[href], .rowLink[href]").first().waitFor();
     await page.goto(base + "finder.html");
     await page.fill("#term", "sample");
     await page.locator("#results a").first().waitFor();
@@ -127,10 +173,18 @@ async function main() {
     await page.waitForFunction(() => document.querySelector("#storageMode").value === "local");
     await page.selectOption("#storageMode", "webdav");
     // Only native approval is simulated. The network requests hit an isolated loopback server.
-    await page.evaluate(() => { chrome.permissions.request = async () => true; });
+    await page.evaluate(() => {
+      let attempts = 0;
+      chrome.permissions.request = async () => ++attempts > 1;
+    });
     await page.fill("#instanceUrl", endpoint);
     await page.fill("#davUser", "test");
     await page.fill("#davPass", "test");
+    await page.click("#settingsSave");
+    await page.waitForFunction(() => document.body.innerText.includes(t.savedNoGrant));
+    assert.equal(await page.inputValue("#instanceUrl"), endpoint);
+    assert.equal(await page.inputValue("#davUser"), "test");
+    assert.equal(writes, 0);
     await page.click("#settingsSave");
     await page.getByText("Server title", { exact: true }).first().waitFor();
     await page.click("#moreBtn");
@@ -142,10 +196,27 @@ async function main() {
     await page.click("#importTrialBtn");
     await page.click(".importReview .primary");
     await page.waitForSelector("#importStatus.ok");
+    assert.equal(writes, 0, "the import should commit locally before uploading");
+    disconnected = true;
+    const pending = await page.evaluate(async () => {
+      const result = await DavflareReplica.requestSync(state.scope, true);
+      const record = await DavflareReplica.read(state.scope);
+      return {ok: result.ok, dirty: record.dirty, error: record.error};
+    });
+    assert.equal(pending.ok, false);
+    assert.equal(pending.dirty, true);
+    assert(pending.error);
+    assert(droppedRequests > 0);
+    assert.equal(writes, 0);
+    disconnected = false;
+    const sync = await page.evaluate(() => DavflareReplica.requestSync(state.scope, true));
+    assert.equal(sync.ok, true, JSON.stringify(sync));
+    assert.equal(await page.evaluate(async () => (await DavflareReplica.read(state.scope)).dirty), false);
     assert.equal(writes, 2);
     const rows = JSON.parse(files["bookmarks.json"]).bookmarks;
     assert.deepEqual(rows.map(b => b.title).sort(), ["Local link", "Native import", "Server title"]);
     assert.equal(rows.find(b => b.title === "Local link").note, "private note");
+    console.log("PASS simulated permission denial and retry, loopback disconnect, pending local edits and manual resync");
     await page.click("#importCancel");
     await page.click("#switchSettings");
     await page.waitForFunction(() => document.querySelector("#storageMode").value === "webdav");

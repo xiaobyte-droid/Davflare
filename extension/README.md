@@ -1,8 +1,8 @@
 # Davflare Chrome extension
 
-[English](README.md) | [中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Русский](README.ru.md)
 
-← [README](../README.md)
+← [README](../README.md) · [Website](https://davflare.com/) · [Demo](https://davflare.com/demo/) · [Download](https://github.com/fanchenggang/Davflare/releases/latest) · [Sponsor](https://davflare.com/sponsor/?lang=en)
 
 Choose library storage in Settings.
 
@@ -14,7 +14,7 @@ Switching modes keeps libraries separate. After connecting a server, choose More
 
 ### Chrome Web Store build
 
-Run `npm run package:store` to create one new-tab extension. Choose Full library or Quick access at installation and switch under Settings → New tab. Disable the extension in Chrome to restore the previous new tab. PDF uploads skip thumbnail generation in the extension. Re-enter legacy Davflare credentials that were not bound to a server. [Privacy policy](../docs/extension-privacy.md) · [Submission materials](../docs/chrome-store/README.md)
+Run `npm run package:store` to create one new-tab extension. Installation opens Settings. After setup, each new tab opens the full library. Disable the extension in Chrome to restore the previous new tab. PDF uploads skip thumbnail generation in the extension. Re-enter legacy Davflare credentials that were not bound to a server. [Privacy policy](../docs/extension-privacy.md) · [Submission materials](../docs/chrome-store/README.md)
 
 ### Davflare mode
 
@@ -24,7 +24,7 @@ Run `npm run package:store` to create one new-tab extension. Choose Full library
 - WebDAV credentials (same values as your deployment’s `WEBDAV_USERNAME` / `WEBDAV_PASSWORD`) are encrypted locally and bound to the configured endpoint; they never sync to a Google account. Saving an instance URL asks for per-site host permission (optional permissions — nothing is pre-granted).
 - The standard package leaves your new tab unchanged. A separate opt-in build is described below.
 
-One zip on the GitHub Release: `davflare-extension.zip` (toolbar + in-shell settings + bookmark library + drive view).
+The standard package is `davflare-extension.zip` (toolbar, settings, bookmark library and drive view). Choose `davflare-bookmark-newtab.zip` to open the library on every new tab.
 
 **Load unpacked:** Chrome → `chrome://extensions` → Developer mode → Load unpacked → select the `extension/` folder in this repo. Note: the drive view is a vite build product — run `npm ci && npm run build:extension` once before loading the source folder (without it, bookmarks and everything else work while the drive view shows a build hint; the release zip already contains the bundle).
 
@@ -42,9 +42,9 @@ One zip on the GitHub Release: `davflare-extension.zip` (toolbar + in-shell sett
 - Cards use browser-cached site icons with a color-coded initial as a fallback. Hover or use Tab to show actions in the card header. Touch screens show them by default. Choose compact density under Tools to fit more cards on screen.
 - Edit folders and reading status in the drawer. Drag sibling folders to reorder, or rename with a full path to move between levels. Tools manages tags, colors, folder symbols, appearance and density. Open counts cover library clicks on this device. Select links to copy, group in tabs or check via signed-out HEAD requests on permitted sites. Checks never delete data.
 - The popup can update existing entries and optionally capture the visible area as a cover. Check for sensitive content before syncing. Optional on-device summaries require an available browser Summarizer model. Click suggested keywords to add tags. First matching rule wins, for example `github.com | Dev | Git,Code` or `#keyword | Folder | Tag`.
-- New saves queue locally on network errors. The extension retries at startup, when the popup or library opens, and when an open library comes online. Inspect or discard drafts under Tools. Review conflicts before making edits again. HTML and JSON writes are separate. If only HTML was saved, reopen the library and choose Retry. The extension keeps a pending copy per instance, user and folder, checks the remote version and retries only the JSON write. Export the pending copy if a conflict occurs. Keep the page open if local storage is full. Older clients may drop covers and reading status when writing.
+- After the first load, saves, edits, deletions and undo are committed to IndexedDB. You can close the popup once it confirms a local save. The extension batches uploads about 30 seconds after the last change and checks the server every 30 minutes. Refresh to sync immediately. Adding to a cloud collection first syncs the bookmark. Changes to different entries merge automatically. If both sides changed one entry, use Review conflicts in the library to choose a version. Both files use conditional writes. A partial upload retries only the matching JSON. Offline changes stay on this device, isolated by server, account and path. Check Tools for offline drafts created before the first load. Sync or export before clearing extension data or uninstalling.
 - Deploy the updated web app and enable WebDAV to open Bookmarks from desktop or mobile navigation. Match your extension folder (default `bookmarks`). Hide this browser’s entry in Settings. Icon grid and compact published navigation layouts also require the updated server.
-- Optional build: `bash scripts/package-bookmark-newtab.sh` creates `dist-extension/davflare-bookmark-newtab.zip`. New tabs open the full bookmark library by default. Choose Quick access under Settings → New tab for a lightweight page with pinned links, reading queue, recent visits and search across all bookmarks. Try `site:example.org keyword` and use Arrow Down to focus the first match. The standard package leaves your new tab unchanged. Choose one version. A separate installation path has its own local settings.
+- Optional build: `bash scripts/package-bookmark-newtab.sh` creates `dist-extension/davflare-bookmark-newtab.zip`. New tabs open the full bookmark library. Search for `site:example.org keyword` and press Enter to open the first result, Arrow Down to focus the first, or Arrow Up to focus the last. The standard package leaves your new tab unchanged. Choose one version. A separate installation path has its own local settings.
 
 ## Historical library screenshots (round 3 redesign)
 
